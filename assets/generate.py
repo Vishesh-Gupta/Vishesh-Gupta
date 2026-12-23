@@ -1,7 +1,8 @@
 """Builds the animated profile card: assets/profile-{dark,light}.svg
 
-The card is a small isometric world: a floating platform where each release rides a conveyor
-through lint, test and build, bakes on a canary and rolls out to a production cluster.
+The card is a small isometric world: a trading platform where each order rides a conveyor
+through auth, risk and routing, is matched at the exchange and settles, while the engine
+behind it gets deployed without closing the market.
 
 Regenerate: python3 assets/generate.py
 Icons in assets/icons/ come from skillicons.dev (MIT).
@@ -19,14 +20,16 @@ THEMES = {
                  lit="#ffffff", shade="#03060a", up=.16, down=.4, outline=None,
                  deck=("#1c2634", "#141c27", "#0d131b"), base=("#121923", "#0e141c", "#090e14"), grid="#283648",
                  block="#2d3a4a", rack="#1d2632", belt="#0c1118",
-                 glow=".30", aurora=".13", cast=("#04070b", ".42")),
+                 glow=".30", aurora=".13", cast=("#04070b", ".42"),
+                 tape=("#05080d", "#e6edf3", "#8b949e"), gold=("#e3b341", "#9e6a03", "#f2cc60")),
     "light": dict(card="#ffffff", border="#d0d7de", fg="#1f2328", muted="#656d76", faint="#eaeef2", tile="#f6f8fa",
                   edge=("#eaeef2", "#d0d7de"), name2="#1F7FAF", wire="#c2ccd7", sphere=("#ffffff", "#eaf1f6"),
                   accent="#1F7FAF", green="#1a7f37", amber="#9a6700", red="#cf222e", purple="#8250df", pink="#bf3989",
                   lit="#ffffff", shade="#6d7d8e", up=.55, down=.2, outline="#b9c4d0",
                   deck=("#f4f7fa", "#e3e9f0", "#d3dbe4"), base=("#e7ecf2", "#dce3eb", "#ccd5df"), grid="#dfe5ec",
                   block="#f1f4f7", rack="#e3e9f0", belt="#d6dde6",
-                  glow=".14", aurora=".07", cast=("#5d6d7e", ".13")),
+                  glow=".14", aurora=".07", cast=("#5d6d7e", ".13"),
+                  tape=("#1b2430", "#f0f6fc", "#9aa7b4"), gold=("#eac54f", "#bf8700", "#d4a72c")),
 }
 
 SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif"
@@ -68,24 +71,26 @@ REGIONS = [  # (latitude, longitude) of the dots on the globe: roughly where the
     (38, -78), (45, -122), (53, -6), (50, 8), (19, 73), (1, 104), (35, 139), (-23, -46), (-34, 151),
 ]
 
-# The story the whole card follows: releases go out on a loop, and one of them is a bad build
-# that the canary catches and rolls back before anyone notices. Make every run "ok" for a card
-# where nothing ever goes wrong.
-RUNS = [("4815", "ok"), ("4816", "rollback"), ("4817", "ok"), ("4818", "ok")]
-STAGES = ["push", "lint", "test", "build", "canary", "prod"]  # painted along the conveyor
-ARRIVE = [0, .9, 1.8, 2.7, 3.6]    # seconds into a run that the cargo reaches push, lint, test, build, canary
-HALF = 5.2                         # the canary's verdict at 5% traffic: promoted to 50%, or failed
-LEAVE, LAND = 6.4, 7.0             # a good build leaves the canary, and lands in production
-BACK = 6.7                         # a bad build has been rolled back by now
-RUN_T = 10                         # seconds per run
+# The story the whole card follows, on a loop. Orders flow through the system; one is a fat-finger
+# order that the risk check refuses, and during another the matching engine is redeployed while
+# the market stays open. Each run: (order number, kind, seconds, the order, how it filled).
+RUNS = [
+    ("4815", "fill", 10, "buy 10 VISH @ market", "10 VISH @ 42.07 · 1.2 ms"),
+    ("4816", "reject", 8, "buy 1,000,000 VISH @ market", ""),
+    ("4817", "deploy", 12, "sell 5 COFFEE @ limit 12.00", "5 COFFEE @ 12.00 · 1.3 ms"),
+    ("4818", "fill", 10, "buy 3 ANIME @ market", "3 ANIME @ 9000.00 · 1.1 ms"),
+]
+STAGES = ["order", "auth", "risk", "route", "match", "settle"]  # painted along the conveyor
+ARRIVE = [0, .9, 1.8, 2.7, 3.6]    # seconds into a run that the order is placed, then reaches auth, risk, route, the exchange
+REJECT, GONE = 2.0, 3.5            # a bad order is refused at the risk gate, and has been sent back by now
+FILL, LEAVE, LAND = 5.2, 5.6, 6.4  # a good order is matched, leaves the exchange, and settles
+SHIP = 7.2                         # in a deploy run, the new engine is fully rolled out by now
 START = 2.2                        # the first run waits for the card to finish loading in
-LOOP = RUN_T * len(RUNS)
+LOOP = sum(run[2] for run in RUNS)
 
-LOGS = [  # (level, message): the off-topic lines the log slips in between releases, two per quiet run
-    ("INFO", "coffee v12.3 rolled out to prod"),
-    ("WARN", "sleep below SLO threshold"),
-    ("INFO", "3 anime episodes queued"),
-    ("OK", "pager quiet for 72h"),
+TICKER = [  # (symbol, last, change) on the tape along the platform's edge; a leading + or - sets the color
+    ("VISH", "42.07", "+4.2%"), ("UPTIME", "99.99", "+0.01"), ("COFFEE", "12.00", "-3.40"), ("SLEEP", "4.20", "-42%"),
+    ("ANIME", "9000", "+12"), ("TRAVEL", "10", "+1"), ("DEPLOYS", "4818", "+4"),
 ]
 SIGN_OFF = "thanks for stopping by"
 
@@ -207,40 +212,50 @@ def on_story(name, cls="hid", final=False):
     return f'class="sy {cls}{" rm" if final else ""}" style="animation-name:{name}"'
 
 
-def runs(kind=None):
-    """Start time of every run in the loop, or only the good ("ok") or bad ("rollback") ones."""
-    return [i * RUN_T for i, (_, k) in enumerate(RUNS) if kind in (None, k)]
+def runs(*kinds):
+    """(start, end, order number, kind) of every run in the loop, or only the runs of the given kinds."""
+    out, S = [], 0
+    for num, kind, seconds, *_ in RUNS:
+        if not kinds or kind in kinds:
+            out.append((S, S + seconds, num, kind))
+        S += seconds
+    return out
+
+
+def merged(spans):
+    """Join spans that touch, so nothing flickers back between them."""
+    out = []
+    for a, b in sorted(spans):
+        if out and a - out[-1][1] < .5:
+            out[-1] = (out[-1][0], b)
+        else:
+            out.append((a, b))
+    return out
 
 
 def run_states(t):
-    """What the status panel says about the current run and when: (start, end, run number, word, color)."""
+    """What the status panel says about the current order and when: (start, end, number, word, color)."""
     out = []
-    for i, (num, kind) in enumerate(RUNS):
-        S = i * RUN_T
-        if kind == "ok":
-            out += [(S, S + LAND, num, "running…", t["amber"]), (S + LAND, S + RUN_T - .1, num, "deployed", t["green"])]
-        else:
-            out += [(S, S + HALF, num, "running…", t["amber"]), (S + HALF, S + BACK, num, "canary failed", t["red"]),
-                    (S + BACK, S + RUN_T - .1, num, "rolled back", t["amber"])]
+    for S, E, num, kind in runs():
+        verdict = (REJECT, "rejected", t["red"]) if kind == "reject" else (FILL, "filled", t["green"])
+        out += [(S, S + verdict[0], num, "working…", t["amber"]), (S + verdict[0], E - .1, num, *verdict[1:])]
     return out
 
 
 def story_log():
     """The log line shown at each moment of the loop: [(start, level, message)]."""
-    filler, out = iter(LOGS), []
-    for i, (num, kind) in enumerate(RUNS):
-        S, last = i * RUN_T, i == len(RUNS) - 1
-        if i == 0 or kind != "ok":
-            out.append((S, "INFO", f"run #{num} started · lint → test → build"))
+    out = []
+    for (S, E, num, kind), (*_, order, fill) in zip(runs(), RUNS):
+        if kind == "reject":
+            out += [(S, "ORDER", f"#{num} {order}"), (S + REJECT, "RISK", f"#{num} rejected · over the order size limit"),
+                    (S + GONE + .1, "OK", "fat-finger blocked · zero market impact")]
+        elif kind == "deploy":
+            out += [(S, "DEPLOY", "engine v4.8 rolling out, market open"), (S + ARRIVE[2], "ORDER", f"#{num} {order}"),
+                    (S + FILL, "FILL", f"#{num} {fill}"), (S + SHIP, "DEPLOY", "engine v4.8 live · 0 orders dropped")]
         else:
-            out += [(S, *next(filler)), (S + ARRIVE[4] / 2, *next(filler))]
-        out.append((S + ARRIVE[4], "INFO", f"run #{num} · canary taking 5% of traffic"))
-        if kind == "ok":
-            out += [(S + HALF, "INFO", f"run #{num} · canary healthy, promoting"),
-                    (S + LAND, "OK", f"run #{num} deployed · {SIGN_OFF}" if last else f"run #{num} deployed to production")]
-        else:
-            out += [(S + HALF, "WARN", "canary error rate 2.1% · SLO allows 0.1%"),
-                    (S + BACK, "OK", "auto-rollback complete · zero user impact")]
+            done = f"#{num} settled · {SIGN_OFF}" if E >= LOOP else f"#{num} settled and booked"
+            out += [(S, "ORDER", f"#{num} {order}"), (S + ARRIVE[4], "MATCH", f"#{num} working at the exchange"),
+                    (S + FILL, "FILL", f"#{num} {fill}"), (S + LAND, "OK", done)]
     return out
 
 
@@ -296,11 +311,62 @@ def right_strip(P, i, j0, j1, k0, k1, fill, extra=""):
     return f'<polygon points="{pts([P(i, j0, k1), P(i, j1, k1), P(i, j1, k0), P(i, j0, k0)])}" fill="{fill}"{extra}/>'
 
 
-def floor_text(P, i, j, text, size, fill, tracking=1.5):
+def floor_text(P, i, j, text, size, fill, tracking=1.5, opacity=1, cls="sans"):
     """Text lying flat on the floor, reading along the i axis."""
     x, y = P(i, j)
-    return (f'<text transform="matrix(.894 .447 -.894 .447 {x:.1f} {y:.1f})" class="sans" font-size="{size}" font-weight="700" '
-            f'letter-spacing="{tracking}" fill="{fill}">{text}</text>')
+    return (f'<text transform="matrix(.894 .447 -.894 .447 {x:.1f} {y:.1f})" class="{cls}" font-size="{size}" font-weight="700" '
+            f'letter-spacing="{tracking}" fill="{fill}" opacity="{opacity}">{text}</text>')
+
+
+def on_wall(P, i, j, k, body):
+    """Draw `body` flat on a wall that faces the viewer's left: its x runs along i in pixels, its y
+    straight down, from the wall's top-left corner at (i, j, k). Inside, shapes are plain rectangles."""
+    x, y = P(i, j, k)
+    return f'<g transform="matrix(.894 .447 0 1 {x:.1f} {y:.1f})">{body}</g>'
+
+
+def candles(t, w, h, n=11):
+    """A candlestick chart w by h pixels whose last candle is still trading."""
+    rnd, price, rows = random.Random(4), .3, []
+    for _ in range(n):
+        o = price
+        c = min(.9, max(.1, o + rnd.uniform(-.12, .17)))
+        rows.append((o, c, min(.97, max(o, c) + rnd.uniform(.02, .08)), max(.03, min(o, c) - rnd.uniform(.02, .08))))
+        price = c
+
+    def Y(p):
+        return h - 4 - p * (h - 8)
+    pitch = (w - 8) / n
+    bw = pitch * .56
+    out = [f'<rect width="{w:.1f}" height="{h:.1f}" rx="3" fill="{t["accent"]}" fill-opacity=".08" stroke="{t["accent"]}" stroke-opacity=".55"/>']
+    out += [f'<line x1="3" x2="{w - 3:.1f}" y1="{h * f:.1f}" y2="{h * f:.1f}" stroke="{t["accent"]}" stroke-opacity=".16" stroke-width=".6"/>' for f in (.25, .5, .75)]
+    for k, (o, c, hi, lo) in enumerate(rows):
+        x, col = 4 + k * pitch + pitch / 2, t["green"] if c >= o else t["red"]
+        out.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{Y(hi):.1f}" y2="{Y(lo):.1f}" stroke="{col}" stroke-width=".9"/>')
+        if k < n - 1:
+            out.append(f'<rect x="{x - bw / 2:.1f}" y="{Y(max(o, c)):.1f}" width="{bw:.1f}" height="{max(1.2, abs(Y(o) - Y(c))):.1f}" fill="{col}"/>')
+    # the live candle: its close wanders around its open, changing color as it crosses
+    o, x = rows[-1][0], 4 + (n - 1) * pitch + pitch / 2
+    moves = [.1, .15, .06, 0, -.07, -.03, 0, .09, .1]
+    tops = ";".join(f"{Y(o + max(m, 0)):.1f}" for m in moves)
+    sizes = ";".join(f"{max(1.2, abs(m) * (h - 8)):.1f}" for m in moves)
+    fills = ";".join(t["green"] if (a + b) >= 0 else t["red"] for a, b in zip(moves, moves[1:] + moves[:1]))
+    last = ";".join(f"{Y(o + m):.1f}" for m in moves)
+    clock = 'dur="8s" repeatCount="indefinite"'
+    out.append(f'<g class="live"><rect x="{x - bw / 2:.1f}" width="{bw:.1f}" y="{Y(o + moves[0]):.1f}" height="{moves[0] * (h - 8):.1f}" fill="{t["green"]}">'
+               f'<animate attributeName="y" values="{tops}" {clock}/><animate attributeName="height" values="{sizes}" {clock}/>'
+               f'<animate attributeName="fill" values="{fills}" calcMode="discrete" {clock}/></rect>'
+               f'<line x1="2" x2="{w - 2:.1f}" stroke="{t["fg"]}" stroke-width=".7" stroke-dasharray="2 2" opacity=".75">'
+               f'<animate attributeName="y1" values="{last}" {clock}/><animate attributeName="y2" values="{last}" {clock}/></line></g>')
+    out.append(f'<rect class="still" x="{x - bw / 2:.1f}" width="{bw:.1f}" y="{Y(o + moves[0]):.1f}" height="{moves[0] * (h - 8):.1f}" fill="{t["green"]}"/>')
+    return "".join(out)
+
+
+def coin(t, x, y, rx, th):
+    """One coin lying flat, its top face centred on (x, y)."""
+    top, side, rim = t["gold"]
+    return (f'<ellipse cx="{x:.1f}" cy="{y + th:.1f}" rx="{rx:.1f}" ry="{rx / 2:.1f}" fill="{side}"/><rect x="{x - rx:.1f}" y="{y:.1f}" width="{2 * rx:.1f}" height="{th:.1f}" fill="{side}"/>'
+            f'<ellipse cx="{x:.1f}" cy="{y:.1f}" rx="{rx:.1f}" ry="{rx / 2:.1f}" fill="{top}" stroke="{rim}" stroke-width=".7"/>')
 
 
 def ring(P, i, j, r, k=0):
@@ -377,32 +443,63 @@ def world(t, ox, oy, u=27):
     P = Iso(ox, oy, u, v)
     block, rack, deck = faces(t["block"], t), faces(t["rack"], t), t["deck"]
     plate = faces(mix(t["block"], t["shade"], .25), t)  # the slabs that pods stand on
+    stone = faces(mix(t["block"], t["lit"], .5 if t["outline"] else .28), t)  # the exchange's columns
+    lid = faces(t["accent"], t)[0]  # the lit top of a pod or a ledger block
+    filled, refused, shipped = runs("fill", "deploy"), runs("reject"), runs("deploy")
     css = []
-    back, far, near, front = [], [], [], []  # painted in this order, with the moving cargo between far and near
+    back, far, near, front = [], [], [], []  # painted in this order, with the moving order between far and near
 
-    def lamp(i, j, k):
-        """A status light that follows the canary: idle, amber while baking, then green or red."""
+    def lamp(i, j, k, *states):
+        """A light that shows the given (story name, color) states over a dim idle bulb."""
         x, y = P(i, j, k)
         at = f'cx="{x:.1f}" cy="{y:.1f}" r="{2.6 * z:.1f}"'
-        return (f'<circle {at} fill="{mix(t["block"], t["lit"], .3)}"/><circle {at} fill="{t["amber"]}" {on_story("bake")}/>'
-                f'<circle {at} fill="{t["green"]}" {on_story("pass")}/><circle {at} fill="{t["red"]}" {on_story("fail")}/>')
+        return f'<circle {at} fill="{mix(t["block"], t["lit"], .3)}"/>' + "".join(f'<circle {at} fill="{c}" {on_story(name)}/>' for name, c in states)
 
     def shadow(i, j, w, d, h):
         """The shadow a block throws across the floor, away from the light."""
         reach = min(h * .42, 11.9 - i - w)
         return top_patch(P, i + w, j + .04, .005, reach, d - .04, t["cast"][0], f' opacity="{t["cast"][1]}"')
 
+    def say(i, j, k, lift, text, color, name):
+        """A small label floating above a spot, shown while its part of the story is happening."""
+        x, y = P(i, j, k)
+        return mono(f"{x:.1f}", f"{y - lift:.1f}", text, t, 9.5, color, "middle", "sy mono hid", f"animation-name:{name}")
+
     # the platform: a deck on a narrower foundation, floating over a pool of light
-    gx, gy = P(6, 3.5, -3.2)
+    gx, gy = P(6, 3.5, -3.4)
     floor = [f'<ellipse cx="{gx:.0f}" cy="{gy:.0f}" rx="{9.5 * u:.0f}" ry="{2.6 * u:.0f}" fill="url(#pool)"/>']
-    isle = [box(P, t, .7, .6, -1.5, 10.6, 5.8, 1.05, t["base"], rim=False), box(P, t, 0, 0, -.45, 12, 7, .45, deck)]
+    isle = [box(P, t, .7, .6, -1.7, 10.6, 5.8, 1.25, t["base"], rim=False)]
+
+    # a ticker tape running along the front of the foundation, under the deck's overhang
+    length, tall, lip = 10.6 * u * 1.118, 1.25 * v, .6 * u / 2 + 2 * z
+    size = max(7.5, 10.5 * z)
+    bg, ink, dim = t["tape"]
+    quotes, x = [], 0
+    for sym, price, move in TICKER:
+        up = not move.startswith("-")
+        quotes.append((x, f'<tspan fill="{ink}" font-weight="700">{sym}</tspan> <tspan fill="{dim}">{price}</tspan> '
+                          f'<tspan fill="{"#3fb950" if up else "#f85149"}">{"▲" if up else "▼"}{move[1:]}</tspan>'))
+        x += (len(sym) + len(price) + len(move) + 2) * size * .62 + 22 * z
+    period = x
+    words = "".join(f'<text x="{at + lap * period:.1f}" y="{lip + (tall - lip) / 2 + size * .3:.1f}" class="mono" font-size="{size:.1f}">{q}</text>'
+                    for lap in range(2 + int(length // period)) for at, q in quotes)
+    window = f'x="{3 * z:.1f}" y="{lip:.1f}" width="{length - 6 * z:.1f}" height="{tall - lip - 3 * z:.1f}"'
+    isle.append(on_wall(P, .7, 6.4, -.45, f'<clipPath id="tape"><rect {window}/></clipPath><rect {window} rx="2" fill="{bg}"/>'
+                                          f'<g clip-path="url(#tape)"><g class="tape">{words}</g></g>'))
+    css += [f".tape {{ animation: tape {period / 34:.1f}s linear infinite; }}", f"@keyframes tape {{ to {{ transform: translateX(-{period:.1f}px); }} }}"]
+
+    isle.append(box(P, t, 0, 0, -.45, 12, 7, .45, deck))
     grid = [f"M{pts([P(i, 0)])} L{pts([P(i, 7)])}" for i in range(1, 12)] + [f"M{pts([P(0, j)])} L{pts([P(12, j)])}" for j in range(1, 7)]
     isle.append(f'<path d="{" ".join(grid)}" fill="none" stroke="{t["grid"]}" stroke-width=".7" opacity=".7"/>')
 
-    # a cable from the racks to the cluster, with traffic running along it
-    cable = f'M{pts([P(2.55, 1.5, .02)])} L{pts([P(2.55, 2.55, .02)])} L{pts([P(7.7, 2.55, .02)])} M{pts([P(5.95, 1.7, .02)])} L{pts([P(5.95, 2.55, .02)])}'
+    # a cable from the racks to the engine, with market data running along it
+    cable = f'M{pts([P(2.55, 1.5, .02)])} L{pts([P(2.55, 2.2, .02)])} L{pts([P(7.7, 2.2, .02)])} M{pts([P(5.95, 1.7, .02)])} L{pts([P(5.95, 2.2, .02)])}'
     isle.append(f'<path d="{cable}" fill="none" stroke="{t["deck"][2]}" stroke-width="{3 * z:.1f}" stroke-linejoin="round" stroke-linecap="round"/>')
-    isle.append(f'<path class="belt" d="{cable}" fill="none" stroke="{t["green"]}" stroke-width="1.4" stroke-dasharray="2 12" stroke-linecap="round" opacity=".9"/>')
+    isle.append(f'<path class="belt" d="{cable}" fill="none" stroke="{t["green"]}" stroke-width="1.4" stroke-dasharray="2 12" stroke-linecap="round" opacity=".45"/>')
+    wire = f'M{pts([P(2.55, 1.5, .02)])} L{pts([P(2.55, 2.2, .02)])} L{pts([P(7.7, 2.2, .02)])}'
+    for n, bit in enumerate("1011001"):  # the data itself: bits lying on the floor, riding the cable to the engine
+        isle.append(f'<g class="live"><animateMotion dur="7s" begin="{-n}s" repeatCount="indefinite" path="{wire}"/>'
+                    f'<text transform="matrix(.894 .447 -.894 .447 0 0)" x="{-2.4 * z:.1f}" y="{2.8 * z:.1f}" class="mono" font-size="{8.5 * z:.1f}" font-weight="700" fill="{t["green"]}">{bit}</text></g>')
 
     # the conveyor, with its stage names painted on the floor in front of it
     j0, j1 = LANE - .45, LANE + .45
@@ -415,23 +512,51 @@ def world(t, ox, oy, u=27):
     paint, track = (10.5, 1.5) if z > .85 else (8, .5)
     for name, at in zip(STAGES, STOPS):
         isle.append(floor_text(P, at - len(name) * (paint * .62 + track) / 2 / (u * 1.118), 6.55, name.upper(), paint, t["muted"], track))
-    isle.append(top_patch(P, STOPS[0] - .5, j0 + .08, .095, 1.0, .74, t["accent"], ' opacity=".28"'))  # where each release starts
+    isle.append(top_patch(P, STOPS[0] - .5, j0 + .08, .095, 1.0, .74, t["accent"], ' opacity=".28"'))  # where each order comes in
+    if z > .85:  # the deck's columns numbered in hex along the front edge, like addresses
+        isle += [floor_text(P, c + .3, 6.94, f"{c:02X}", 7, t["muted"], .4, .6, "mono") for c in range(12)]
 
-    # server racks along the back, with blinking lights; the tallest carries a beacon
+    # the order book as a binary tree on the floor: matching an order walks it from the root down to a leaf
+    spots = [(3.1, 3.0), (2.2, 3.42), (4.0, 3.42), (1.75, 3.84), (2.65, 3.84), (3.55, 3.84), (4.45, 3.84)]
+    limbs = " ".join(f"M{pts([P(*spots[(n - 1) // 2], .02)])} L{pts([P(*spots[n], .02)])}" for n in range(1, len(spots)))
+    isle.append(f'<path d="{limbs}" fill="none" stroke="{t["accent"]}" stroke-width="1.1" opacity=".55"/>')
+    walks = {}
+    for c, (S, *_) in enumerate(filled):
+        leaf = (5, 3, 6, 4)[c % 4]
+        for depth, n in enumerate((0, (leaf - 1) // 2, leaf)):
+            walks.setdefault(n, []).append((S + ARRIVE[4] + .25 + depth * .4, S + FILL + 1.0))
+    for n, (i, j) in enumerate(spots):
+        at = ring(P, i, j, .15, .02)
+        isle.append(f'<ellipse {at} fill="{t["deck"][1]}" stroke="{t["accent"]}" stroke-width="1.1"/>')
+        if n in walks:
+            css.append(windows(f"node{n}", walks[n], .15, .5))
+            isle.append(f'<ellipse {at} fill="{t["green"]}" stroke="{t["green"]}" stroke-width="1.1" {on_story(f"node{n}")}/>')
+    if z > .85:
+        isle.append(floor_text(P, 1.62, 2.74, "ORDER BOOK  O(log n)", 7.5, t["muted"], .6, .9))
+
+    # server racks along the back. The tallest shows the order book and carries a beacon; the others blink
     rnd = random.Random(3)
     for n, (i, h) in enumerate(((.9, 2.2), (2.1, 2.75), (3.3, 1.9))):
         isle.append(shadow(i, .6, .9, .9, h))
         r = [box(P, t, i, .6, 0, .9, .9, h, rack)]
-        for row in range(int(h / .34) - 1):
-            k = .28 + row * .34
-            c = rnd.choice([t["green"], t["green"], t["accent"], t["amber"]])
-            r.append(left_strip(P, i + .14, i + .5, 1.5, k, k + .09, c, f' class="led" style="animation-delay:{-rnd.uniform(0, 4):.1f}s;animation-duration:{rnd.uniform(1.6, 4):.1f}s"'))
-            r.append(left_strip(P, i + .58, i + .76, 1.5, k, k + .09, mix(t["rack"], t["lit"], .25)))
         if n == 1:
+            wide, mid, most = .9 * u * 1.118, .45 * u * 1.118, .45 * u * 1.118 - 3.5 * z
+            book = ""
+            for row in range(int((h * v - 16 * z) / (7 * z))):
+                y, pace = 10 * z + row * 7 * z, f"animation-delay:{-rnd.uniform(0, 3):.1f}s;animation-duration:{rnd.uniform(1.8, 3.4):.1f}s"
+                book += (f'<rect class="bid" style="{pace}" x="{mid - .7 * z - most:.1f}" y="{y:.1f}" width="{most:.1f}" height="{3 * z:.1f}" fill="{t["green"]}"/>'
+                         f'<rect class="ask" style="{pace}" x="{mid + .7 * z:.1f}" y="{y + 3.5 * z:.1f}" width="{most:.1f}" height="{3 * z:.1f}" fill="{t["red"]}"/>')
+            r.append(on_wall(P, i, 1.5, h, f'<rect x="{2 * z:.1f}" y="{6 * z:.1f}" width="{wide - 4 * z:.1f}" height="{h * v - 12 * z:.1f}" rx="1.5" fill="{mix(t["rack"], t["shade"], .5)}"/>' + book))
             (mx, my), beacon = P(i + .45, 1.05, h), P(i + .45, 1.05, h + .75)
             at = (f"{beacon[0]:.1f}", f"{beacon[1]:.1f}", 3 * z)
             r.append(f'<line x1="{mx:.1f}" y1="{my:.1f}" x2="{at[0]}" y2="{at[1]}" stroke="{mix(t["block"], t["lit"], .3)}" stroke-width="1.4" stroke-linecap="round"/>')
-            r.append(ping_dot(*at, t["green"]) + f'<g {on_story("fail")}>{ping_dot(*at, t["amber"])}</g>')
+            r.append(ping_dot(*at, t["green"]) + (f'<g {on_story("deny")}>{ping_dot(*at, t["amber"])}</g>' if refused else ""))
+        else:
+            for row in range(int(h / .34) - 1):
+                k = .28 + row * .34
+                c = rnd.choice([t["green"], t["green"], t["accent"], t["amber"]])
+                r.append(left_strip(P, i + .14, i + .5, 1.5, k, k + .09, c, f' class="led" style="animation-delay:{-rnd.uniform(0, 4):.1f}s;animation-duration:{rnd.uniform(1.6, 4):.1f}s"'))
+                r.append(left_strip(P, i + .58, i + .76, 1.5, k, k + .09, mix(t["rack"], t["lit"], .25)))
         back.append((i + .6, "".join(r)))
 
     # a globe projected above the deck
@@ -440,19 +565,28 @@ def world(t, ox, oy, u=27):
     back.append((5.95 + 1.25, f'<ellipse {ring(P, 5.95, 1.25, .5, .04)} fill="{mix(t["rack"], t["shade"], .3)}" stroke="{t["accent"]}" stroke-width="1.2"/>'
                  f'<polygon points="{cone}" fill="url(#cone)"/>' + globe(t, gx, gy, R)))
 
-    # the production cluster: a node carrying nine pods, which flash in turn when a release lands
+    # a price chart projected behind the engine
+    (ax, ay), (bx, by) = P(7.9, .32, .03), P(11.1, .32, .03)
+    back.append((7.9, f'<line x1="{ax:.1f}" y1="{ay:.1f}" x2="{bx:.1f}" y2="{by:.1f}" stroke="{t["accent"]}" stroke-width="1.2" opacity=".8"/>'
+                 + left_strip(P, 7.9, 11.1, .32, .03, 1.2, "url(#cone)") + on_wall(P, 7.9, .32, 3.35, candles(t, 3.2 * u * 1.118, 2.15 * v))))
+
+    # the matching engine: a node carrying nine pods. They flash as each order is matched, and are replaced one by one in a deploy
     isle.append(shadow(7.7, .5, 3.6, 3.6, .5))
     back.append((7.7 + .5, box(P, t, 7.7, .5, 0, 3.6, 3.6, .22, plate)))
-    lid = faces(t["accent"], t)[0]
     for r in range(3):
         for c in range(3):
             i, j, n = 8.03 + c * 1.14, .83 + r * 1.14, r * 3 + c
             top = pts([P(i + .12, j + .12, .82), P(i + .6, j + .12, .82), P(i + .6, j + .6, .82), P(i + .12, j + .6, .82)])
             pod = top_patch(P, i + .72, j + .05, .225, .2, .67, t["cast"][0], f' opacity="{t["cast"][1]}"')
             pod += box(P, t, i, j, .22, .72, .72, .6, block) + f'<polygon points="{top}" fill="{lid}"/>'
-            pod += f'<polygon points="{top}" fill="{mix(t["green"], t["lit"], .45)}" {on_story(f"roll{n}")}/>'
+            swap = [(S + .6 + .65 * n, S + .6 + .65 * n + .62) for S, *_ in shipped]
+            flash = [(S + ARRIVE[4] + .3 + .1 * n, S + ARRIVE[4] + 1.1 + .1 * n) for S, *_ in runs("fill")] + [(a + .55, a + 1.5) for a, _ in swap]
+            css.append(windows(f"flash{n}", sorted(flash), .12, .6))
+            if swap:
+                css.append(windows(f"swap{n}", swap, .1, .1))
+                pod += f'<polygon points="{top}" fill="{t["amber"]}" {on_story(f"swap{n}")}/>'
+            pod += f'<polygon points="{top}" fill="{mix(t["green"], t["lit"], .45)}" {on_story(f"flash{n}")}/>'
             pod += left_strip(P, i + .12, i + .3, j + .72, .36, .46, t["green"], ' class="led" style="animation-duration:3s"')
-            css.append(windows(f"roll{n}", [(S + LAND + .09 * n, S + LAND + .09 * n + .9) for S in runs("ok")], .12, .6))
             back.append((i + j + 1, pod))
 
     # sleep: a pod on its own little node that keeps crashing and restarting
@@ -470,7 +604,7 @@ def world(t, ox, oy, u=27):
                      for k, (label, c) in enumerate((("ContainerCreating", t["amber"]), ("Running", t["green"]), ("CrashLoopBackOff", t["red"])))))
 
     # the coffee machine: reserves at 12%, a cup steaming on its tray
-    mi, mj, warm = 5.55, 2.8, faces(mix(t["amber"], t["rack"], .62), t)
+    mi, mj, warm = 6.72, .75, faces(mix(t["amber"], t["rack"], .62), t)
     isle.append(shadow(mi, mj, .62, .62, .8))
     brew = box(P, t, mi, mj, 0, .62, .62, .8, warm) + left_strip(P, mi + .1, mi + .52, mj + .62, .46, .68, mix(t["rack"], t["shade"], .45))
     brew += left_strip(P, mi + .14, mi + .2, mj + .62, .5, .64, t["amber"], ' class="led" style="animation-duration:1.4s"')  # the low-reserves light
@@ -481,61 +615,92 @@ def world(t, ox, oy, u=27):
                     f'fill="none" stroke="{t["fg"]}" stroke-width="1" stroke-linecap="round"/>' for n, dx in enumerate((-1.5, 1.5)))
     back.append((mi + mj + 1, brew))
 
-    # the three checks: gates that scan the cargo as it passes and turn green
+    # three checks on the way in (auth, risk, route): gates that scan each order and turn green. Risk can also say no
     for g, at in enumerate(STOPS[1:4]):
-        i, arrive = at - .07, [S + ARRIVE[g + 1] for S in runs()]
-        css += [windows(f"scan{g}", [(a - .5, a + .14) for a in arrive], .15, .1),
-                windows(f"ok{g}", [(a + .1, a + 1.7) for a in arrive], .12, .5),
-                windows(f"sweep{g}", [(a - .3, a + .45) for a in arrive], .2, .3, hi=.3)]
+        i = at - .07
+        reach = [S + ARRIVE[g + 1] for S, _, _, kind in runs() if kind != "reject" or g < 2]
+        passed = [S + ARRIVE[g + 1] for S, _, _, kind in runs() if kind != "reject" or g < 1]
+        css += [windows(f"scan{g}", [(a - .5, a + .14) for a in reach], .15, .1),
+                windows(f"ok{g}", [(a + .1, a + 1.7) for a in passed], .12, .5),
+                windows(f"sweep{g}", [(a - .3, a + .45) for a in passed], .2, .3, hi=.3)]
         far.append(box(P, t, i, LANE - .66, 0, .14, .14, 1.0, block))
         gate = box(P, t, i, LANE + .52, 0, .14, .14, 1.0, block) + box(P, t, i - .02, LANE - .68, 1.0, .18, 1.36, .2, block)
-        bar = (i + .16, LANE - .52, LANE + .52, 1.05, 1.15)
+        bar, curtain = (i + .16, LANE - .52, LANE + .52, 1.05, 1.15), (i + .07, LANE - .52, LANE + .52, .09, 1.0)
         gate += right_strip(P, *bar, mix(t["block"], t["shade"], .5))
         gate += right_strip(P, *bar, t["amber"], " " + on_story(f"scan{g}")) + right_strip(P, *bar, t["green"], " " + on_story(f"ok{g}"))
-        gate += right_strip(P, i + .07, LANE - .52, LANE + .52, .09, 1.0, t["green"], " " + on_story(f"sweep{g}"))
+        gate += right_strip(P, *curtain, t["green"], " " + on_story(f"sweep{g}"))
+        css.append(windows(f"say-ok{g}", [(a + .15, a + 1.1) for a in passed], .12, .3))
+        front.append(say(at, LANE, 1.2, 10, "true", t["green"], f"say-ok{g}"))  # each gate is a check that returns true...
+        if g == 1 and refused:
+            no = [S + REJECT for S, *_ in refused]
+            css += [windows("deny", [(a, a + GONE - REJECT + 1.4) for a in no], .1, .6), windows("deny-sweep", [(a - .1, a + 1.0) for a in no], .1, .5, hi=.4),
+                    pulses("alarm", no, 2.4), windows("say-no", [(a, a + GONE - REJECT + .9) for a in no], .12, .4)]
+            gate += right_strip(P, *bar, t["red"], " " + on_story("deny")) + right_strip(P, *curtain, t["red"], " " + on_story("deny-sweep"))
+            isle.append(f'<ellipse {ring(P, at, LANE, .7, .1)} fill="none" stroke="{t["red"]}" stroke-width="1.5" class="sy ringbox hid" style="animation-name:alarm"/>')
+            front.append(say(at, LANE, 1.2, 10, "false", t["red"], "say-no"))  # ...or, for the fat-finger order, false
         near.append(gate)
 
-    # the canary: a ring on the floor that the cargo waits in while it takes a little real traffic
-    ci = STOPS[4]
-    bake = [(S + ARRIVE[4], S + (LEAVE if kind == "ok" else HALF) + .1) for S, (_, kind) in zip(runs(), RUNS)]
-    css += [windows("bake", bake, .2, .15), windows("pass", [(S + LEAVE - .25, S + LEAVE + 1.3) for S in runs("ok")], .15, .6),
-            windows("fail", [(S + HALF, S + BACK + 1.2) for S in runs("rollback")], .1, .6),
-            pulses("alarm", [S + HALF for S in runs("rollback")], 2.2),
-            windows("five", [(S + ARRIVE[4] + .1, S + HALF) for S in runs()], .15, .1),
-            windows("fifty", [(S + HALF + .1, S + LEAVE) for S in runs("ok")], .15, .15)]
-    at = ring(P, ci, LANE, .82, .1)
+    # the exchange: a little portico over the belt, where an order waits until it is matched
+    ci, a, b = STOPS[4], LANE - .8, LANE + .8
+    css += [windows("work", [(S + ARRIVE[4], S + FILL + .1) for S, *_ in filled], .2, .15),
+            windows("done", [(S + FILL - .05, S + FILL + 1.5) for S, *_ in filled], .12, .6),
+            windows("say-work", [(S + ARRIVE[4] + .1, S + FILL) for S, *_ in filled], .15, .1),
+            windows("say-done", [(S + FILL + .05, S + FILL + 1.4) for S, *_ in filled], .12, .3)]
+    at = ring(P, ci, LANE, .78, .1)
     isle.append(f'<ellipse {at} fill="{t["accent"]}" fill-opacity=".06" stroke="{t["muted"]}" stroke-width="1.2" stroke-dasharray="3 4" opacity=".8"/>')
-    for name, c in (("bake", t["amber"]), ("pass", t["green"]), ("fail", t["red"])):
+    for name, c in (("work", t["amber"]), ("done", t["green"])):
         isle.append(f'<ellipse {at} fill="{c}" fill-opacity=".16" stroke="{c}" stroke-width="1.6" {on_story(name)}/>')
-    isle.append(f'<ellipse {at} fill="none" stroke="{t["red"]}" stroke-width="1.5" class="sy ringbox hid" style="animation-name:alarm"/>')
-    far.append(box(P, t, ci - .08, LANE - .98, 0, .16, .16, .7, block) + lamp(ci, LANE - .9, .78))
-    near.append(box(P, t, ci - .08, LANE + .82, 0, .16, .16, .7, block) + lamp(ci, LANE + .9, .78))
-    tx, ty = P(ci, LANE, .6)
-    ty -= 26
-    front.append(mono(f"{tx:.1f}", f"{ty:.1f}", "5% traffic", t, 9.5, t["amber"], "middle", "sy mono hid", "animation-name:five")
-                 + mono(f"{tx:.1f}", f"{ty:.1f}", "50% traffic", t, 9.5, t["green"], "middle", "sy mono hid", "animation-name:fifty"))
+    far.append("".join(box(P, t, i, a, 0, .13, .13, 1.12, stone) for i in (ci - .44, ci + .3)))
+    hall = "".join(box(P, t, i, b - .13, 0, .13, .13, 1.12, stone) for i in (ci - .44, ci + .3)) + box(P, t, ci - .52, a - .05, 1.12, 1.0, 1.7, .15, stone)
+    eave, apex = 1.27, 1.78
+    hall += poly([P(ci - .52, b + .05, eave), P(ci + .48, b + .05, eave), P(ci + .48, LANE, apex), P(ci - .52, LANE, apex)], stone[1], t)  # the roof slope we can see
+    hall += poly([P(ci + .48, a - .05, eave), P(ci + .48, b + .05, eave), P(ci + .48, LANE, apex)], stone[2], t)  # the gable
+    hall += lamp(ci + .49, LANE, eave + .17, ("work", t["amber"]), ("done", t["green"]))
+    near.append(hall)
+    front.append(say(ci, LANE, apex, 9, "matching…", t["amber"], "say-work") + say(ci, LANE, apex, 9, "filled", t["green"], "say-done"))
 
-    # production: where a good build lands, lifting off the belt in a column of light
+    # settlement: where a filled order lands, lifting off the belt in a column of light and leaving a coin behind
     pi = STOPS[5]
     isle.append(top_patch(P, pi - .5, j0 + .08, .095, 1.0, .74, t["green"], ' opacity=".3"'))
     (bx, by) = P(pi, LANE, .1)
-    css.append(windows("beam", [(S + LAND - .15, S + LAND + 1.0) for S in runs("ok")], .15, .6))
+    css.append(windows("beam", [(S + LAND - .15, S + LAND + 1.0) for S, *_ in filled], .15, .6))
     near.append(f'<polygon points="{bx - 18 * z:.1f},{by - 9 * z:.1f} {bx + 18 * z:.1f},{by - 9 * z:.1f} {bx + 12 * z:.1f},{by - 84 * z:.1f} {bx - 12 * z:.1f},{by - 84 * z:.1f}" fill="url(#lift)" {on_story("beam")}/>')
+    rx, th, vault = .2 * u * math.sqrt(2), .095 * v, ""
+    for (i, j), high in (((11.62, 4.7), 4), ((11.6, 5.24), 2), ((11.66, 5.76), 1)):
+        x, y = P(i, j)
+        vault += "".join(coin(t, x, y - (c + 1) * th, rx, th) for c in range(high))
+        if high == 2:  # the middle stack grows by one coin each time an order settles, and is emptied when the loop restarts
+            for c, (S, *_) in enumerate(filled):
+                drop, there = {"opacity": 0, "transform": f"translateY({-10 * z:.0f}px)"}, {"opacity": 1, "transform": "translateY(0)"}
+                css.append(keyframes(f"coin{c}", [(0, drop), (S + LAND + .25, drop), (S + LAND + .55, there), (LOOP - .7, there), (LOOP - .3, {"opacity": 0, "transform": "translateY(0)"}), (LOOP, drop)]))
+                vault += f'<g {on_story(f"coin{c}", final=True)}>{coin(t, x, y - (high + c + 1) * th, rx, th)}</g>'
+    near.append(vault)
 
-    # the cargo: one release per run, riding the belt from stop to stop
+    # the ledger: a chain of blocks along the edge of the deck, one more appended each time an order settles
+    li, cells = 11.56, [.8 + n * .6 for n in range(3 + len(filled))]
+    for n, j in enumerate(cells):
+        link = ""
+        if n:
+            (ax, ay), (bx, by) = P(li + .13, cells[n - 1] + .26, .02), P(li + .13, j, .02)
+            link = f'<line x1="{ax:.1f}" y1="{ay:.1f}" x2="{bx:.1f}" y2="{by:.1f}" stroke="{t["accent"]}" stroke-width="1.3"/>'
+        cube = link + box(P, t, li, j, 0, .26, .26, .22, block) + top_patch(P, li + .05, j + .05, .225, .16, .16, lid)
+        back.append((li + j + .3, f'<g {on_story(f"coin{n - 3}", final=True)}>{cube}</g>' if n >= 3 else cube))
+
+    # the order: one per run, riding the belt from stop to stop
     def at_stop(i, lift=0):
         return f"translate({(i - STOPS[0]) * u:.1f}px, {(i - STOPS[0]) * u / 2 - lift:.1f}px)"
     ride, ease = [], {"animation-timing-function": "ease-in-out"}
-    for S, (_, kind) in zip(runs(), RUNS):
+    for S, _, _, kind in runs():
         ride += [(S, {"opacity": 0, "transform": at_stop(STOPS[0])}), (S + .25, {"opacity": 1, "transform": at_stop(STOPS[0]), **ease})]
-        ride += [(S + ARRIVE[k], {"opacity": 1, "transform": at_stop(STOPS[k]), **ease}) for k in range(1, 5)]
-        if kind == "ok":
+        if kind == "reject":
+            ride += [(S + ARRIVE[k], {"opacity": 1, "transform": at_stop(STOPS[k]), **ease}) for k in (1, 2)]
+            ride += [(S + REJECT + .4, {"opacity": 1, "transform": at_stop(STOPS[2]), **ease}), (S + GONE, {"opacity": 0, "transform": at_stop(STOPS[2] - 1.3)})]
+        else:
+            ride += [(S + ARRIVE[k], {"opacity": 1, "transform": at_stop(STOPS[k]), **ease}) for k in range(1, 5)]
             ride += [(S + LEAVE, {"opacity": 1, "transform": at_stop(STOPS[4]), **ease}), (S + LAND, {"opacity": 1, "transform": at_stop(STOPS[5]), **ease}),
                      (S + LAND + .75, {"opacity": 0, "transform": at_stop(STOPS[5], 46 * z)})]
-        else:
-            ride += [(S + HALF + .4, {"opacity": 1, "transform": at_stop(STOPS[4]), **ease}), (S + BACK, {"opacity": 0, "transform": at_stop(STOPS[4] - 1.3)})]
     css += [keyframes("cargo", ride + [(LOOP, {"opacity": 0, "transform": at_stop(STOPS[0])})]),
-            windows("spoiled", [(S + HALF, S + BACK + .2) for S in runs("rollback")], .12, .1)]
+            windows("spoiled", [(S + REJECT, S + GONE + .2) for S, *_ in refused], .12, .1)]
     c0 = (STOPS[0] - .27, LANE - .27, .09, .54, .54, .5)
     cargo = (f'<g {on_story("cargo")}>{top_patch(P, c0[0] + .54, c0[1] + .05, .095, .2, .49, t["cast"][0], " opacity=" + chr(34) + t["cast"][1] + chr(34))}'
              f'{box(P, t, *c0, faces(t["accent"], t))}<g {on_story("spoiled")}>{box(P, t, *c0, faces(t["red"], t))}</g></g>')
@@ -584,35 +749,42 @@ def heartbeat(x0, x1, y0, amp, period=150):
 
 
 def hud(t, x, y, w, h):
-    """The status readout. It tells the canary story while a bad build is being rolled back."""
+    """The status readout. Its headline follows the story: a refused order, then a deploy with the market open."""
     out, css = [panel(x, y, w, h, t, 12, ' class="rise d2"')], []
 
     def state(dot, text, attrs):
         return (f'<g {attrs}>{ping_dot(x + 20, y + 25, 4.5, dot)}'
                 f'<text x="{x + 34}" y="{y + 30}" class="sans" font-size="14.5" font-weight="600" fill="{t["fg"]}">{text}</text></g>')
-    bad = runs("rollback")
-    if bad:
-        out += [state(t["green"], "All systems operational", on_story("s-ok", "")),
-                state(t["amber"], "Canary tripped · rolling back", on_story("s-warn")),
-                state(t["green"], "Rolled back · zero user impact", on_story("s-back"))]
-        css += [windows("s-ok", [(S + HALF, S + RUN_T) for S in bad], .12, .3, lo=1, hi=0),
-                windows("s-warn", [(S + HALF + .1, S + BACK + .12) for S in bad], .15, .12),
-                windows("s-back", [(S + BACK + .1, S + RUN_T - .15) for S in bad], .15, .2),
-                windows("beat-alarm", [(S + HALF, S + BACK + .5) for S in bad], .25, .5)]
+    refused, shipped = runs("reject"), runs("deploy")
+    acts = []  # (name, dot color, headline, when)
+    if refused:
+        acts += [("s-trip", t["amber"], "Risk check tripped", [(S + REJECT + .1, S + GONE + .3) for S, *_ in refused]),
+                 ("s-safe", t["green"], "Blocked · zero market impact", [(S + GONE + .3, E - .15) for S, E, *_ in refused])]
+        css.append(windows("beat-alarm", [(S + REJECT, S + GONE + .5) for S, *_ in refused], .25, .5))
+    if shipped:
+        acts += [("s-roll", t["accent"], "Deploying · market still open", [(S + .1, S + SHIP) for S, *_ in shipped]),
+                 ("s-live", t["green"], "Deployed · 0 orders dropped", [(S + SHIP, E - .15) for S, E, *_ in shipped])]
+    calm = "Market open · all systems go"
+    if acts:
+        busy = merged([(S + REJECT, E) for S, E, *_ in refused] + [(S, E) for S, E, *_ in shipped])
+        css.append(windows("s-ok", busy, .12, .3, lo=1, hi=0))
+        out.append(state(t["green"], calm, on_story("s-ok", "")))
+        for name, dot, text, when in acts:
+            css.append(windows(name, when, .15, .15))
+            out.append(state(dot, text, on_story(name)))
     else:
-        out.append(state(t["green"], "All systems operational", ""))
+        out.append(state(t["green"], calm, ""))
     states = run_states(t)
     for n, (a, b, num, word, color) in enumerate(states):
-        css.append(windows(f"st{n}", [(a, b)], .12, .4 if b % RUN_T > RUN_T - 1 else .12))
+        css.append(windows(f"st{n}", [(a, b)], .12, .12 if word == "working…" else .4))
         out.append(f'<text x="{x + 20}" y="{y + 52}" {on_story(f"st{n}", "mono hid", n == len(states) - 1)} font-size="11.5" fill="{t["muted"]}">'
-                   f'run #{num} · <tspan fill="{color}">{word}</tspan></text>')
-    if w > 300:  # room for the pod count beside the run label only on the wide panel
-        out.append(mono(x + w - 18, y + 52, "9/9 pods", t, 11, anchor="end"))
-    # a heartbeat trace along the bottom of the panel, which turns amber while the bad build is live
+                   f'order #{num} · <tspan fill="{color}">{word}</tspan></text>')
+    out.append(mono(x + w - 18, y + 52, "p99 1.2 ms", t, 11, anchor="end"))
+    # a latency trace along the bottom of the panel, which turns amber while the bad order is being handled
     by, box_ = y + h - 20, f'x="{x + 14}" y="{y + h - 36}" width="{w - 28}" height="32"'
     out.append(f'<mask id="beat" maskUnits="userSpaceOnUse" {box_}><path class="scroll" d="{heartbeat(x + 14, x + w - 14, by, 12)}" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></mask>')
     out.append(f'<rect {box_} fill="url(#trace)" mask="url(#beat)"/>')
-    if bad:
+    if refused:
         out.append(f'<rect {box_} fill="{t["amber"]}" mask="url(#beat)" {on_story("beat-alarm")}/>')
     return out, css
 
@@ -651,7 +823,7 @@ def stats(t, x, y, cw=114, ch=38):
 
 def logtail(t, x, y, w, size=11, label=True):
     """The footer: one log line at a time, each replacing the last as the story moves on."""
-    colors = dict(OK=t["green"], INFO=t["accent"], WARN=t["amber"])
+    colors = dict(ORDER=t["accent"], MATCH=t["amber"], FILL=t["green"], OK=t["green"], RISK=t["red"], DEPLOY=t["purple"])
     lines, out, css = story_log(), [panel(x, y, w, 30, t, 9)], []
     if label:
         out.append(mono(x + w - 16, y + 19.5, "tail -f vish.log", t, 10.5, anchor="end", style="opacity:.7"))
@@ -723,8 +895,8 @@ def card(theme, layout):
     t = THEMES[theme]
     w, h, (tx0, tx1), parts, css = layout(t, theme)
     tools = ", ".join(TOOL_NAMES.get(n, n.title()) for row in TOOLBOX for n in row)
-    story = " One release in the loop fails its canary and is rolled back automatically." if runs("rollback") else ""
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="{NAME}, {ROLE}. An isometric model of a platform: server racks, a globe, and a conveyor carrying each release through lint, test and build to a canary and on to a production cluster of nine pods.{story} Status: all systems operational. Toolbox: {tools}. Career: Staff Software Engineer at Alpaca, previously Infrastructure Engineer at Monoceros. Off-call: 10 countries, 9000+ anime episodes, world #43 dining, fashion and style.">
+    story = " In the loop, one oversized order is refused by the risk check, and the engine is redeployed with the market open."
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="{NAME}, {ROLE}. An isometric model of a trading platform: server racks showing an order book, a globe, a candlestick chart, a ticker tape, and a conveyor carrying each order through auth, risk and routing to an exchange and on to settlement, beside a matching engine of nine pods.{story} Status: market open, all systems go. Toolbox: {tools}. Career: Staff Software Engineer at Alpaca, previously Infrastructure Engineer at Monoceros. Off-call: 10 countries, 9000+ anime episodes, world #43 dining, fashion and style.">
   <defs>
     <radialGradient id="pool">
       <stop offset="0" stop-color="{t['accent']}" stop-opacity="{t['glow']}"/><stop offset="1" stop-color="{t['accent']}" stop-opacity="0"/>
@@ -769,6 +941,8 @@ def card(theme, layout):
       .belt {{ animation: belt 1.1s linear infinite; }}
       .led {{ animation: led 2.4s steps(1) infinite; }}
       .steam {{ opacity: 0; animation: steam 2.2s ease-out infinite; }}
+      .bid, .ask {{ transform-box: fill-box; transform-origin: right; animation: depth 2.6s ease-in-out infinite; }}
+      .ask {{ transform-origin: left; }}
       .drift {{ animation: drift0 22s ease-in-out infinite alternate; }}
       .drift.a1 {{ animation-name: drift1; animation-duration: 26s; }}
       .drift.a2 {{ animation-name: drift2; animation-duration: 30s; }}
@@ -791,6 +965,7 @@ def card(theme, layout):
       @keyframes bob {{ 50% {{ transform: translateY(-5px); }} }}
       @keyframes belt {{ to {{ stroke-dashoffset: -14; }} }}
       @keyframes led {{ 50% {{ opacity: .25; }} }}
+      @keyframes depth {{ 0%, 100% {{ transform: scaleX(.25); }} 30% {{ transform: scaleX(1); }} 55% {{ transform: scaleX(.45); }} 80% {{ transform: scaleX(.8); }} }}
       @keyframes steam {{ 0% {{ opacity: 0; transform: translateY(2px); }} 30% {{ opacity: .8; }} 100% {{ opacity: 0; transform: translateY(-7px); }} }}
       @keyframes drift0 {{ to {{ transform: translate(90px, 40px); }} }}
       @keyframes drift1 {{ to {{ transform: translate(-110px, 50px); }} }}
